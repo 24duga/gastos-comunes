@@ -41,10 +41,13 @@
 
     <!-- ===== VISTA: INICIO (saldo + menú) ===== -->
     <div id="vista-inicio" class="vista">
-      <div class="tarjeta saldo">
+      <!-- Al tocar la tarjeta se abre o cierra el detalle de la deuda -->
+      <div id="tarjeta-saldo" class="tarjeta saldo">
         <span class="saldo-titulo">Deuda a la fecha</span>
         <p id="saldo-texto" class="saldo-texto">Cargando…</p>
         <p id="saldo-detalle" class="saldo-detalle"></p>
+        <span id="ver-detalle" class="ver-detalle oculta">Ver detalle ▾</span>
+        <ul id="lista-detalle" class="lista-meses lista-detalle oculta"></ul>
       </div>
 
       <!-- Lo que se debe pagar en los meses que vienen (cuotas, pagos futuros) -->

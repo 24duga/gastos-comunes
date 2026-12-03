@@ -49,6 +49,9 @@ const textoMensaje        = document.getElementById("mov-mensaje");
 // --- Saldo y lista ---
 const textoSaldo      = document.getElementById("saldo-texto");
 const textoSaldoDet   = document.getElementById("saldo-detalle");
+const tarjetaSaldo    = document.getElementById("tarjeta-saldo");
+const botonVerDetalle = document.getElementById("ver-detalle");
+const listaDetalle    = document.getElementById("lista-detalle");
 const bloqueProximos  = document.getElementById("bloque-proximos");
 const listaProximos   = document.getElementById("lista-proximos");
 const listaMov        = document.getElementById("lista-movimientos");
@@ -415,27 +418,161 @@ async function traerTodosLosMovimientos() {
   return todos;
 }
 
-// Saldos desde el punto de vista de quien usa la app
-// (positivo = el otro me debe; negativo = yo le debo):
-//  - aLaFecha: cuotas de este mes y de meses anteriores (lo que hay que pagar ya).
-//  - futuros:  un saldo por cada mes que viene, ej. { "2026-12-01": 37500, ... }
-function calcularSaldos(movimientos) {
+// =====================================================
+// CÁLCULO DE DEUDAS CON ABONOS
+// =====================================================
+// Idea general:
+//  1. Cada cuota de un GASTO es una "deuda" de quien no pagó.
+//  2. Cada persona tiene un "pozo de abonos" para pagar SUS deudas:
+//     - los pagos de deuda que ha hecho, y
+//     - lo que el otro le debe a la fecha (las deudas cruzadas se compensan).
+//  3. El pozo se reparte entre sus deudas en orden de prioridad:
+//     mes (atrasadas → mes actual → futuras), luego de menor a mayor,
+//     luego la más antigua (fecha, orden de anotación, número de cuota).
+
+// Ordena deudas según la prioridad acordada. Devuelve negativo si "a" va primero.
+function compararPrioridad(a, b) {
+  if (a.mes !== b.mes) return a.mes < b.mes ? -1 : 1;          // 1° mes de vencimiento
+  if (a.original !== b.original) return a.original - b.original; // 2° la más pequeña
+  if (a.fecha !== b.fecha) return a.fecha < b.fecha ? -1 : 1;    // 3° la más antigua
+  if (a.idMov !== b.idMov) return a.idMov - b.idMov;             // 4° anotada antes
+  return a.numero - b.numero;                                    // 5° número de cuota
+}
+
+// Reparte "pozo" entre las deudas (ya ordenadas), restando de cada una.
+// Devuelve lo que sobra del pozo si alcanzó para pagarlo todo.
+function aplicarAbonos(deudas, pozo) {
+  for (const d of deudas) {
+    if (pozo <= 0) break;
+    const abono = Math.min(pozo, d.pendiente);   // no se abona más de lo que se debe
+    d.pendiente -= abono;
+    pozo -= abono;
+  }
+  return pozo;
+}
+
+function calcularDeudas(movimientos) {
   const mesHoy = mesDeFecha(hoy());
-  let aLaFecha = 0;
-  const futuros = {};
+
+  // Por persona: su lista de deudas y lo que ha pagado en "pagos de deuda".
+  const porPersona = {};
+  ids.forEach((id) => { porPersona[id] = { deudas: [], pagos: 0 }; });
 
   movimientos.forEach((m) => {
-    const signo = m.pagado_por === idActual ? 1 : -1;   // pagué yo: +; pagó el otro: −
-    cuotasDe(m).forEach((c) => {
-      // Los meses "AAAA-MM-01" se pueden comparar como texto: "2026-11-01" < "2026-12-01"
-      if (c.mes <= mesHoy) {
-        aLaFecha += signo * c.parte;
-      } else {
-        futuros[c.mes] = (futuros[c.mes] || 0) + signo * c.parte;
+    if (m.tipo === "pago") {
+      // Solo cuentan los pagos cuyo mes ya llegó.
+      if (m.mes_inicio <= mesHoy && porPersona[m.pagado_por]) {
+        porPersona[m.pagado_por].pagos += m.monto;
       }
+      return;
+    }
+    const deudor = otroDe(m.pagado_por);
+    if (!porPersona[deudor]) return;
+    cuotasDe(m).forEach((c) => {
+      if (c.parte <= 0) return;   // cuotas en $0 (ej. "todo de quien pagó") no son deuda
+      porPersona[deudor].deudas.push({
+        idMov:       m.id,
+        descripcion: m.descripcion,
+        fecha:       m.fecha,
+        totalCuotas: m.cuotas || 1,
+        numero:      c.numero,
+        mes:         c.mes,
+        original:    c.parte,     // lo que valía esta cuota
+        pendiente:   c.parte,     // lo que queda por pagar (se irá descontando)
+      });
     });
   });
-  return { aLaFecha, futuros };
+
+  // Deudas cruzadas a la fecha: se compensa el monto menor entre ambos.
+  const [idA, idB] = ids;
+  const venceHoy = (d) => d.mes <= mesHoy;
+  const sumar = (lista) => lista.reduce((suma, d) => suma + d.pendiente, 0);
+  const vencidoA = sumar(porPersona[idA].deudas.filter(venceHoy));
+  const vencidoB = sumar(porPersona[idB].deudas.filter(venceHoy));
+  const compensacion = Math.min(vencidoA, vencidoB);
+
+  // Aplicar el pozo de cada persona a sus deudas, en orden de prioridad.
+  const sobrante = {};
+  ids.forEach((id) => {
+    const p = porPersona[id];
+    p.deudas.sort(compararPrioridad);
+    sobrante[id] = aplicarAbonos(p.deudas, compensacion + p.pagos);
+  });
+
+  // Deuda a la fecha de cada persona: sus cuotas vencidas que siguen pendientes,
+  // más lo que el otro pagó de más y no alcanzó a cubrir ninguna deuda suya.
+  const resultado = {};
+  ids.forEach((id) => {
+    const otro = otroDe(id);
+    const pendientesHoy = porPersona[id].deudas.filter((d) => venceHoy(d) && d.pendiente > 0);
+    resultado[id] = {
+      aLaFecha:       sumar(pendientesHoy) + sobrante[otro],
+      pendientesHoy:  pendientesHoy,
+      pagosDeMas:     sobrante[otro],
+      futuras:        porPersona[id].deudas.filter((d) => !venceHoy(d) && d.pendiente > 0),
+    };
+  });
+  return resultado;
+}
+
+// Saldo a la fecha desde el punto de vista de quien usa la app
+// (positivo = el otro me debe; negativo = yo le debo) y los meses futuros.
+function calcularSaldos(movimientos) {
+  const deudas = calcularDeudas(movimientos);
+  const yo = deudas[idActual];
+  const otro = deudas[otroDe(idActual)];
+
+  const futuros = {};
+  otro.futuras.forEach((d) => { futuros[d.mes] = (futuros[d.mes] || 0) + d.pendiente; });
+  yo.futuras.forEach((d)   => { futuros[d.mes] = (futuros[d.mes] || 0) - d.pendiente; });
+
+  // Quién debe a la fecha y el detalle de sus deudas.
+  const deudorHoy = otro.aLaFecha > 0 ? otro : (yo.aLaFecha > 0 ? yo : null);
+  return {
+    aLaFecha: otro.aLaFecha - yo.aLaFecha,
+    detalle:  deudorHoy ? agruparDetalle(deudorHoy) : [],
+    futuros:  futuros,
+  };
+}
+
+// Junta las cuotas pendientes de un mismo gasto en una sola línea:
+// "Viaje de vacaciones (cuotas 1 y 2)": $75.000 (quedan de $75.000)
+function agruparDetalle(deudor) {
+  const grupos = [];
+  const porMovimiento = {};
+  deudor.pendientesHoy.forEach((d) => {          // ya vienen en orden de prioridad
+    if (!porMovimiento[d.idMov]) {
+      porMovimiento[d.idMov] = { descripcion: d.descripcion, totalCuotas: d.totalCuotas,
+                                 numeros: [], pendiente: 0, original: 0 };
+      grupos.push(porMovimiento[d.idMov]);
+    }
+    const g = porMovimiento[d.idMov];
+    g.numeros.push(d.numero);
+    g.pendiente += d.pendiente;
+    g.original  += d.original;
+  });
+
+  const lineas = grupos.map((g) => ({
+    nombre:    g.descripcion + textoCuotas(g.numeros, g.totalCuotas),
+    pendiente: g.pendiente,
+    original:  g.original,
+  }));
+  if (deudor.pagosDeMas > 0) {
+    lineas.push({ nombre: "Pagos de más (sin deuda que cubrir)",
+                  pendiente: deudor.pagosDeMas, original: deudor.pagosDeMas });
+  }
+  return lineas;
+}
+
+// [2] → " (cuota 2)"; [1,2] → " (cuotas 1 y 2)"; [1,2,3] → " (cuotas 1 a 3)"
+function textoCuotas(numeros, totalCuotas) {
+  if (totalCuotas <= 1) return "";
+  numeros.sort((a, b) => a - b);
+  const primero = numeros[0];
+  const ultimo  = numeros[numeros.length - 1];
+  if (numeros.length === 1) return ` (cuota ${primero} de ${totalCuotas})`;
+  if (numeros.length === 2) return ` (cuotas ${primero} y ${ultimo} de ${totalCuotas})`;
+  return ` (cuotas ${primero} a ${ultimo} de ${totalCuotas})`;
 }
 
 // Frase para un saldo: "Camila te debe $X" / "Le debes $X a Camila" / "Están a mano ✓"
@@ -446,11 +583,27 @@ function fraseSaldo(saldo, verbo) {
   return "Están a mano ✓";
 }
 
-function mostrarSaldos({ aLaFecha, futuros }) {
+function mostrarSaldos({ aLaFecha, detalle, futuros }) {
   textoSaldo.textContent = fraseSaldo(aLaFecha);
   textoSaldoDet.textContent = `Incluye ${nombreMes(mesDeFecha(hoy())).toLowerCase()} y meses anteriores`;
 
-  // Próximos meses: solo los que tienen algo pendiente, en orden.
+  // ----- Detalle de la deuda a la fecha -----
+  listaDetalle.innerHTML = "";
+  detalle.forEach((linea) => {
+    const fila = crearElemento("li", "fila-mes");
+    const nombre = crearElemento("span", "mes", linea.nombre);
+    const valor = crearElemento("span", "valor", formatoPesos(linea.pendiente));
+    if (linea.pendiente < linea.original) {
+      valor.append(crearElemento("span", "valor-original", `quedan de ${formatoPesos(linea.original)}`));
+    }
+    fila.append(nombre, valor);
+    listaDetalle.append(fila);
+  });
+  const hayDetalle = detalle.length > 0;
+  botonVerDetalle.classList.toggle("oculta", !hayDetalle);
+  if (!hayDetalle) cerrarDetalle();
+
+  // ----- Próximos meses: solo los que tienen algo pendiente, en orden -----
   const meses = Object.keys(futuros).filter((mes) => futuros[mes] !== 0).sort();
   listaProximos.innerHTML = "";
   bloqueProximos.classList.toggle("oculta", meses.length === 0);
@@ -475,6 +628,21 @@ function mostrarSaldos({ aLaFecha, futuros }) {
     listaProximos.append(fila);
   }
 }
+
+// ----- Abrir y cerrar el detalle con un toque en la tarjeta -----
+function cerrarDetalle() {
+  listaDetalle.classList.add("oculta");
+  botonVerDetalle.textContent = "Ver detalle ▾";
+}
+
+function alternarDetalle() {
+  if (botonVerDetalle.classList.contains("oculta")) return;   // nada que mostrar
+  const abrir = listaDetalle.classList.contains("oculta");
+  listaDetalle.classList.toggle("oculta", !abrir);
+  botonVerDetalle.textContent = abrir ? "Ocultar detalle ▴" : "Ver detalle ▾";
+}
+
+tarjetaSaldo.addEventListener("click", alternarDetalle);
 
 // Texto chico bajo la descripción: quién pagó y cómo se dividió.
 function detalleDe(m) {

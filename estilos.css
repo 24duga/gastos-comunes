@@ -177,6 +177,32 @@ button:disabled {
   color: #616e7c;
 }
 
+/* ===== Detalle de la deuda a la fecha ===== */
+#tarjeta-saldo {
+  cursor: pointer;
+}
+
+.ver-detalle {
+  display: inline-block;
+  margin-top: 10px;
+  font-size: 15px;
+  font-weight: 600;
+  color: #2f6fde;
+}
+
+.lista-detalle {
+  margin-top: 12px;
+  text-align: left;
+  border-top: 1px solid #e4e7eb;
+}
+
+.valor-original {
+  display: block;           /* "quedan de $50.000" va en una segunda línea */
+  font-size: 13px;
+  font-weight: 400;
+  color: #616e7c;
+}
+
 /* ===== Próximos meses ===== */
 .lista-meses {
   margin: 0;
